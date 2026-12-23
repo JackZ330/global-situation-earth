@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>全球态势地球</title>
+<meta name="description" content="可拖动缩放的 3D 地球：真实卫星、地震、野火/火山/风暴与 GDACS 危情国家标记。">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #050a18; color: #e8eefc; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 10px 14px 6px; display: flex; flex-wrap: wrap; gap: 6px 14px;
+    align-items: baseline; z-index: 5;
+  }
+  header h1 { font-size: 22px; letter-spacing: 1px; }
+  #updated { font-size: 13px; color: #9db4dd; }
+  #counts { font-size: 13px; color: #c9d8f5; width: 100%; line-height: 1.5; }
+  #stage { position: relative; flex: 1; min-height: 0; }
+  canvas#globe { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas#globe:active { cursor: grabbing; }
+  .panel {
+    position: absolute; background: rgba(10, 18, 38, .88); border: 1px solid rgba(120,160,230,.35);
+    border-radius: 12px; padding: 10px 12px; backdrop-filter: blur(4px); z-index: 6;
+  }
+  #layers { left: 10px; top: 10px; font-size: 15px; line-height: 2; }
+  #layers label { display: flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+  #layers input { width: 18px; height: 18px; accent-color: #4da3ff; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; flex: none; }
+  #zoomBtns { right: 10px; top: 10px; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+  #zoomBtns button, #refreshBtn {
+    font-size: 20px; width: 44px; height: 44px; border-radius: 10px; border: 1px solid rgba(120,160,230,.4);
+    background: rgba(30,50,95,.9); color: #fff; cursor: pointer;
+  }
+  #searchBox { left: 10px; bottom: 10px; width: min(320px, calc(100vw - 20px)); }
+  #searchBox input {
+    width: 100%; font-size: 16px; padding: 10px 12px; border-radius: 9px;
+    border: 1px solid rgba(120,160,230,.45); background: rgba(5,10,24,.9); color: #fff;
+  }
+  #searchResults { max-height: 180px; overflow: auto; margin-top: 6px; }
+  #searchResults button {
+    display: block; width: 100%; text-align: left; font-size: 15px; padding: 8px 10px;
+    background: none; border: none; border-bottom: 1px solid rgba(120,160,230,.18); color: #dbe7ff; cursor: pointer;
+  }
+  #detail {
+    right: 10px; bottom: 10px; width: min(340px, calc(100vw - 20px));
+    font-size: 15px; line-height: 1.65; display: none; max-height: 55%; overflow: auto;
+  }
+  #detail h2 { font-size: 18px; margin-bottom: 4px; padding-right: 28px; }
+  #detail a { color: #7db8ff; }
+  #detailClose {
+    position: absolute; right: 8px; top: 8px; width: 30px; height: 30px; font-size: 17px;
+    border: none; border-radius: 8px; background: rgba(60,90,150,.7); color: #fff; cursor: pointer;
+  }
+  footer { padding: 6px 14px 10px; font-size: 12.5px; color: #8ea6cf; line-height: 1.6; z-index: 5; }
+  footer a { color: #7db8ff; }
+  @media (max-width: 640px) {
+    header h1 { font-size: 20px; }
+    #layers { font-size: 14px; line-height: 1.9; padding: 8px 10px; }
+    #detail { bottom: auto; top: 118px; }
+    #searchBox { bottom: 8px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌍 全球态势地球</h1>
+  <span id="updated">数据加载中…</span>
+  <div id="counts"></div>
+</header>
+
+<div id="stage">
+  <canvas id="globe"></canvas>
+
+  <div class="panel" id="layers">
+    <label><input type="checkbox" id="lySat" checked><span class="dot" style="background:#ffd94d"></span>卫星</label>
+    <label><input type="checkbox" id="lyQuake" checked><span class="dot" style="background:#ff5a4d"></span>地震</label>
+    <label><input type="checkbox" id="lyEonet" checked><span class="dot" style="background:#ff9a3d"></span>野火/火山/风暴</label>
+    <label><input type="checkbox" id="lyGdacs" checked><span>⚠️</span>危情国家</label>
+    <label><input type="checkbox" id="lyNames" checked><span class="dot" style="background:#fff"></span>国名</label>
+  </div>
+
+  <div class="panel" id="zoomBtns">
+    <button id="zoomIn" aria-label="放大">＋</button>
+    <button id="zoomOut" aria-label="缩小">－</button>
+    <button id="refreshBtn" aria-label="刷新数据" title="刷新数据">↻</button>
+  </div>
+
+  <div class="panel" id="searchBox">
+    <input id="satSearch" type="search" placeholder="🔍 搜索卫星，如 CSS、ISS、天宫" autocomplete="off">
+    <div id="searchResults"></div>
+  </div>
+
+  <div class="panel" id="detail">
+    <button id="detailClose" aria-label="关闭">✕</button>
+    <h2 id="detailTitle"></h2>
+    <div id="detailBody"></div>
+  </div>
+</div>
+
+<footer>
+  数据来源：
+  <a href="https://celestrak.org" target="_blank" rel="noopener">CelesTrak</a>（卫星轨道）·
+  <a href="https://earthquake.usgs.gov" target="_blank" rel="noopener">USGS</a>（地震）·
+  <a href="https://eonet.gsfc.nasa.gov" target="_blank" rel="noopener">NASA EONET</a>（野火/火山/风暴）·
+  <a href="https://www.gdacs.org" target="_blank" rel="noopener">GDACS</a>（危情国家，仅当前橙/红警报）。
+  拖动旋转，滚轮/双指缩放，点击标记看详情。
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const canvas = $("globe"), ctx = canvas.getContext("2d");
+const D2R = Math.PI / 180;
+
+/* ---------- 国家名标签（约 70 个，按重要性排序） ---------- */
+const COUNTRIES = [
+  ["中国",35,105],["美国",39,-98],["俄罗斯",60,90],["印度",21,78],["日本",37,138],
+  ["巴西",-10,-52],["澳大利亚",-25,134],["加拿大",57,-102],["法国",47,2],["德国",51,10],
+  ["英国",54,-2],["意大利",43,12],["西班牙",40,-4],["墨西哥",23,-102],["印度尼西亚",-2,118],
+  ["土耳其",39,35],["沙特阿拉伯",24,45],["伊朗",32,53],["埃及",27,30],["尼日利亚",9,8],
+  ["南非",-29,25],["阿根廷",-35,-65],["巴基斯坦",30,70],["泰国",15,101],["越南",16,107],
+  ["韩国",37,128],["菲律宾",13,122],["马来西亚",4,102],["缅甸",21,96],["孟加拉国",24,90],
+  ["乌克兰",49,32],["波兰",52,19],["瑞典",62,15],["挪威",65,13],["芬兰",64,26],
+  ["哈萨克斯坦",48,67],["蒙古",47,105],["伊拉克",33,44],["阿富汗",34,67],["也门",15,48],
+  ["埃塞俄比亚",9,40],["肯尼亚",1,38],["阿尔及利亚",28,2],["利比亚",27,17],["苏丹",15,30],
+  ["摩洛哥",32,-6],["秘鲁",-9,-75],["智利",-33,-71],["哥伦比亚",4,-74],["委内瑞拉",7,-66],
+  ["新西兰",-42,173],["朝鲜",40,127],["尼泊尔",28,84],["斯里兰卡",8,81],["柬埔寨",13,105],
+  ["老挝",18,104],["新加坡",1.3,104],["荷兰",52,5],["比利时",50.5,4.5],["瑞士",47,8],
+  ["奥地利",47.5,14],["希腊",39,22],["葡萄牙",39.5,-8],["爱尔兰",53,-8],["丹麦",56,10],
+  ["冰岛",65,-19],["罗马尼亚",46,25],["匈牙利",47,19.5],["捷克",49.8,15.5],["白俄罗斯",53.5,28],
+  ["乌兹别克斯坦",41,64],["以色列",31,35],["约旦",31,37],["叙利亚",35,38],["古巴",21.5,-78],
+  ["巴拿马",9,-80],["厄瓜多尔",-1.5,-78],["玻利维亚",-17,-65],["巴拉圭",-23,-58],["乌拉圭",-33,-56],
+  ["安哥拉",-12,18],["坦桑尼亚",-6,35],["加纳",8,-1],["马达加斯加",-19,47],["也门",15,48]
+].filter((v,i,a)=>a.findIndex(x=>x[0]===v[0])===i);
+
+/* GDACS 英文国名 → 中文（常见） */
+const NAME_ZH = {China:"中国",Japan:"日本",India:"印度",Indonesia:"印度尼西亚",Philippines:"菲律宾",
+  Vietnam:"越南",Thailand:"泰国",Myanmar:"缅甸",Pakistan:"巴基斯坦",Bangladesh:"孟加拉国",Nepal:"尼泊尔",
+  "United States":"美国",Mexico:"墨西哥",Brazil:"巴西",Chile:"智利",Peru:"秘鲁",Colombia:"哥伦比亚",
+  Argentina:"阿根廷",Venezuela:"委内瑞拉",Ecuador:"厄瓜多尔",Bolivia:"玻利维亚",Guatemala:"危地马拉",
+  Honduras:"洪都拉斯",Nicaragua:"尼加拉瓜","El Salvador":"萨尔瓦多",Panama:"巴拿马",Cuba:"古巴",
+  Haiti:"海地",Turkey:"土耳其","Türkiye":"土耳其",Iran:"伊朗",Iraq:"伊拉克",Yemen:"也门",
+  Afghanistan:"阿富汗",Syria:"叙利亚",Ukraine:"乌克兰",Russia:"俄罗斯",Italy:"意大利",Spain:"西班牙",
+  France:"法国",Germany:"德国",Greece:"希腊",Romania:"罗马尼亚",Ethiopia:"埃塞俄比亚",Somalia:"索马里",
+  Kenya:"肯尼亚",Sudan:"苏丹","South Sudan":"南苏丹",Nigeria:"尼日利亚",Niger:"尼日尔",Mali:"马里",
+  Chad:"乍得",Mozambique:"莫桑比克",Madagascar:"马达加斯加",Malawi:"马拉维",Zambia:"赞比亚",
+  Zimbabwe:"津巴布韦",Australia:"澳大利亚","Papua New Guinea":"巴布亚新几内亚",Fiji:"斐济",
+  Vanuatu:"瓦努阿图",Tonga:"汤加",Malaysia:"马来西亚",Cambodia:"柬埔寨",Laos:"老挝",Mongolia:"蒙古",
+  Kazakhstan:"哈萨克斯坦",Uzbekistan:"乌兹别克斯坦",Tajikistan:"塔吉克斯坦",Kyrgyzstan:"吉尔吉斯斯坦",
+  Georgia:"格鲁吉亚",Armenia:"亚美尼亚",Azerbaijan:"阿塞拜疆",Egypt:"埃及",Libya:"利比亚",
+  Algeria:"阿尔及利亚",Morocco:"摩洛哥",Tunisia:"突尼斯",Ghana:"加纳",Cameroon:"喀麦隆",
+  Angola:"安哥拉",Tanzania:"坦桑尼亚",Uganda:"乌干达","DR Congo":"刚果（金）",Congo:"刚果（布）"};
+const TYPE_ZH = {EQ:"地震",TC:"热带气旋",FL:"洪水",VO:"火山",DR:"干旱",WF:"野火",TS:"海啸"};
+const CAT_ZH = {wildfires:"野火",volcanoes:"火山",severeStorms:"风暴"};
+
+/* ---------- 状态 ---------- */
+let centerLat = 28, centerLon = 105, zoom = 1;      // 初始对准中国
+let landPolys = [];                                  // [[ [lon,lat],... ], ...]
+let satellites = [];                                 // {name,norad,satrec,lat,lon,alt,vel}
+let quakes = [], eonets = [], gdacs = [];
+let selected = null;                                 // {kind, ref}
+let lastUpdate = null;
+const layerOn = () => ({
+  sat: $("lySat").checked, quake: $("lyQuake").checked, eonet: $("lyEonet").checked,
+  gdacs: $("lyGdacs").checked, names: $("lyNames").checked
+});
+
+/* ---------- 投影 ---------- */
+function toXYZ(lat, lon) {
+  const la = lat * D2R, lo = lon * D2R;
+  return [Math.cos(la) * Math.sin(lo), Math.sin(la), Math.cos(la) * Math.cos(lo)];
+}
+function rotate([x, y, z]) {
+  const lo = -centerLon * D2R, la = centerLat * D2R;
+  let x1 = x * Math.cos(lo) + z * Math.sin(lo);
+  let z1 = -x * Math.sin(lo) + z * Math.cos(lo);
+  let y2 = y * Math.cos(la) - z1 * Math.sin(la);
+  let z2 = y * Math.sin(la) + z1 * Math.cos(la);
+  return [x1, y2, z2];                               // z>0 为正面
+}
+let view = { cx: 0, cy: 0, R: 100 };
+function project(lat, lon, rScale = 1) {
+  const [x, y, z] = rotate(toXYZ(lat, lon));
+  return { sx: view.cx + x * view.R * rScale, sy: view.cy - y * view.R * rScale, z };
+}
+
+/* ---------- 绘制 ---------- */
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const r = canvas.getBoundingClientRect();
+  canvas.width = r.width * dpr; canvas.height = r.height * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  view.cx = r.width / 2; view.cy = r.height / 2;
+  view.R = Math.min(r.width, r.height) * 0.46 * zoom;
+  draw();
+}
+function drawSphere() {
+  const g = ctx.createRadialGradient(
+    view.cx - view.R * .35, view.cy - view.R * .35, view.R * .1,
+    view.cx, view.cy, view.R);
+  g.addColorStop(0, "#1d4e89"); g.addColorStop(.7, "#123a6b"); g.addColorStop(1, "#0a2547");
+  ctx.beginPath(); ctx.arc(view.cx, view.cy, view.R, 0, 7);
+  ctx.fillStyle = g; ctx.fill();
+  ctx.strokeStyle = "rgba(140,190,255,.55)"; ctx.lineWidth = 1.4; ctx.stroke();
+  // 经纬网
+  ctx.strokeStyle = "rgba(150,195,255,.16)"; ctx.lineWidth = 1;
+  for (let lon = -180; lon < 180; lon += 20) lineOf(lat => [lat, lon], -90, 90);
+  for (let lat = -60; lat <= 60; lat += 20) lineOf(lon => [lat, lon], -180, 180);
+}
+function lineOf(fn, a, b) {
+  ctx.beginPath(); let pen = false;
+  for (let t = a; t <= b; t += 3) {
+    const [lat, lon] = fn(t), p = project(lat, lon);
+    if (p.z > 0.01) { pen ? ctx.lineTo(p.sx, p.sy) : ctx.moveTo(p.sx, p.sy); pen = true; }
+    else pen = false;
+  }
+  ctx.stroke();
+}
+function drawLand() {
+  ctx.fillStyle = "#2e7d52"; ctx.strokeStyle = "rgba(190,255,210,.35)"; ctx.lineWidth = .7;
+  for (const ring of landPolys) {
+    // 旋转到观察坐标后按 z>=0 裁剪多边形（细分长边）
+    let pts = [];
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      pts.push(rotate(toXYZ(a[1], a[0])));
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.floor(d / 4);
+      for (let s = 1; s <= steps; s++)
+        pts.push(rotate(toXYZ(a[1] + (b[1] - a[1]) * s / (steps + 1),
+                              a[0] + (b[0] - a[0]) * s / (steps + 1))));
+    }
+    let clipped = [];
+    for (let i = 0; i < pts.length; i++) {
+      const cur = pts[i], nxt = pts[(i + 1) % pts.length];
+      if (cur[2] >= 0) clipped.push(cur);
+      if ((cur[2] >= 0) !== (nxt[2] >= 0)) {
+        const t = cur[2] / (cur[2] - nxt[2]);
+        clipped.push([cur[0] + (nxt[0] - cur[0]) * t, cur[1] + (nxt[1] - cur[1]) * t, 0]);
+      }
+    }
+    if (clipped.length < 3) continue;
+    ctx.beginPath();
+    clipped.forEach((p, i) => {
+      const sx = view.cx + p[0] * view.R, sy = view.cy - p[1] * view.R;
+      i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
+    });
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+}
+function marker(lat, lon, rScale, drawFn) {
+  const p = project(lat, lon, rScale);
+  if (p.z <= 0.02) return null;
+  drawFn(p); return p;
+}
+let hitTargets = [];   // {sx,sy,kind,ref}
+function draw() {
+  const r = canvas.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  // 星空
+  ctx.fillStyle = "rgba(255,255,255,.55)";
+  for (let i = 0; i < 90; i++) {
+    const x = (i * 137.5) % r.width, y = (i * 89.3) % r.height;
+    ctx.fillRect(x, y, i % 5 ? 1.2 : 2, i % 5 ? 1.2 : 2);
+  }
+  drawSphere(); drawLand();
+  const on = layerOn(); hitTargets = [];
+
+  if (on.quake) for (const q of quakes) {
+    const p = marker(q.lat, q.lon, 1, p => {
+      const rad = 3 + Math.max(0, q.mag - 4) * 3.2;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, rad, 0, 7);
+      ctx.fillStyle = "rgba(255,90,77,.75)"; ctx.fill();
+      ctx.strokeStyle = "#ffb3ab"; ctx.stroke();
+    });
+    if (p) hitTargets.push({ sx: p.sx, sy: p.sy, kind: "quake", ref: q });
+  }
+  if (on.eonet) for (const e of eonets) {
+    const p = marker(e.lat, e.lon, 1, p => {
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, 4.5, 0, 7);
+      ctx.fillStyle = e.cat === "volcanoes" ? "#c77dff" : e.cat === "severeStorms" ? "#4dd0e1" : "#ff9a3d";
+      ctx.fill(); ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.stroke();
+    });
+    if (p) hitTargets.push({ sx: p.sx, sy: p.sy, kind: "eonet", ref: e });
+  }
+  if (on.sat) for (const s of satellites) {
+    if (s.lat == null) continue;
+    const rs = 1 + Math.min(s.alt / 6371, 1.2) * 0.30;   // 高度夸张显示
+    const p = marker(s.lat, s.lon, rs, p => {
+      const big = s.norad === "48274" || s.norad === "25544";
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, big ? 5 : 2.6, 0, 7);
+      ctx.fillStyle = s.norad === "48274" ? "#ff4d6d" : "#ffd94d"; ctx.fill();
+      if (big) {
+        ctx.font = "bold 14px sans-serif"; ctx.fillStyle = "#fff";
+        ctx.fillText(s.norad === "48274" ? "中国空间站" : "国际空间站", p.sx + 8, p.sy - 6);
+      }
+    });
+    if (p) hitTargets.push({ sx: p.sx, sy: p.sy, kind: "sat", ref: s });
+  }
+  if (on.gdacs) for (const g of gdacs) {
+    const p = marker(g.lat, g.lon, 1, p => {
+      ctx.font = "19px sans-serif"; ctx.textAlign = "center";
+      ctx.fillText("⚠️", p.sx, p.sy + 6);
+      ctx.font = "bold 14px sans-serif"; ctx.fillStyle = g.level === "Red" ? "#ff8a80" : "#ffb74d";
+      ctx.fillText(g.label, p.sx, p.sy + 24); ctx.textAlign = "left";
+    });
+    if (p) hitTargets.push({ sx: p.sx, sy: p.sy, kind: "gdacs", ref: g });
+  }
+  if (on.names) {
+    ctx.font = "600 13.5px sans-serif"; ctx.fillStyle = "rgba(255,255,255,.92)";
+    ctx.shadowColor = "rgba(0,0,0,.8)"; ctx.shadowBlur = 3;
+    const placed = [];
+    for (const [name, lat, lon] of COUNTRIES) {
+      const p = project(lat, lon);
+      if (p.z < 0.28) continue;                            // 只标正面半球
+      const w = ctx.measureText(name).width, h = 15;
+      const box = [p.sx - w / 2, p.sy - h / 2, p.sx + w / 2, p.sy + h / 2];
+      if (placed.some(b => box[0] < b[2] + 3 && box[2] > b[0] - 3 && box[1] < b[3] + 2 && box[3] > b[1] - 2)) continue;
+      placed.push(box);
+      ctx.textAlign = "center"; ctx.fillText(name, p.sx, p.sy + 5); ctx.textAlign = "left";
+    }
+    ctx.shadowBlur = 0;
+  }
+  if (selected && selected.ref.lat != null) {
+    const rs = selected.kind === "sat" ? 1 + Math.min(selected.ref.alt / 6371, 1.2) * 0.30 : 1;
+    const p = project(selected.ref.lat, selected.ref.lon, rs);
+    if (p.z > 0) {
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, 13, 0, 7);
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+    }
+  }
+}
+
+/* ---------- 交互 ---------- */
+let drag = null, pinch = null, moved = 0;
+canvas.addEventListener("pointerdown", e => {
+  canvas.setPointerCapture(e.pointerId);
+  if (pinch) return;
+  drag = { x: e.clientX, y: e.clientY, lat: centerLat, lon: centerLon, id: e.pointerId };
+  moved = 0;
+});
+canvas.addEventListener("pointermove", e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  moved = Math.max(moved, Math.hypot(dx, dy));
+  const k = 140 / view.R;
+  centerLon = drag.lon - dx * k;
+  centerLat = Math.max(-85, Math.min(85, drag.lat + dy * k));
+  draw();
+});
+canvas.addEventListener("pointerup", e => {
+  if (drag && e.pointerId === drag.id && moved < 6) pick(e);
+  drag = null;
+});
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  zoom = Math.max(.55, Math.min(3.2, zoom * (e.deltaY < 0 ? 1.12 : .89)));
+  resize();
+}, { passive: false });
+canvas.addEventListener("touchmove", e => {
+  if (e.touches.length === 2) {
+    e.preventDefault();
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
+                         e.touches[0].clientY - e.touches[1].clientY);
+    if (pinch) { zoom = Math.max(.55, Math.min(3.2, zoom * d / pinch)); resize(); }
+    pinch = d; drag = null;
+  }
+}, { passive: false });
+canvas.addEventListener("touchend", () => pinch = null);
+$("zoomIn").onclick = () => { zoom = Math.min(3.2, zoom * 1.25); resize(); };
+$("zoomOut").onclick = () => { zoom = Math.max(.55, zoom / 1.25); resize(); };
+for (const id of ["lySat","lyQuake","lyEonet","lyGdacs","lyNames"]) $(id).onchange = draw;
+
+function pick(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, bd = 26;
+  for (const t of hitTargets) {
+    const d = Math.hypot(t.sx - x, t.sy - y);
+    if (d < bd) { bd = d; best = t; }
+  }
+  if (best) showDetail(best.kind, best.ref);
+}
+function fmtTime(ts) {
+  return new Date(ts).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + "（北京时间）";
+}
+function showDetail(kind, ref) {
+  selected = { kind, ref };
+  const T = $("detailTitle"), B = $("detailBody");
+  if (kind === "sat") {
+    T.textContent = "🛰️ " + ref.name;
+    B.innerHTML = `NORAD 编号：${ref.norad}<br>高度：约 ${Math.round(ref.alt)} km<br>` +
+      `速度：约 ${ref.vel.toFixed(2)} km/s<br>位置：${ref.lat.toFixed(1)}°, ${ref.lon.toFixed(1)}°<br>` +
+      `数据来源：CelesTrak 轨道根数实时推算`;
+  } else if (kind === "quake") {
+    T.textContent = `🔴 ${ref.mag.toFixed(1)} 级地震`;
+    B.innerHTML = `${ref.place}<br>深度：约 ${Math.round(ref.depth)} km<br>时间：${fmtTime(ref.time)}<br>` +
+      `<a href="${ref.url}" target="_blank" rel="noopener">USGS 详情</a>`;
+  } else if (kind === "eonet") {
+    T.textContent = `${CAT_ZH[ref.cat] || "自然事件"}：${ref.title}`;
+    B.innerHTML = `最近观测：${fmtTime(ref.date)}<br>位置：${ref.lat.toFixed(1)}°, ${ref.lon.toFixed(1)}°<br>` +
+      `<a href="${ref.link}" target="_blank" rel="noopener">NASA EONET 详情</a>`;
+  } else if (kind === "gdacs") {
+    T.textContent = `⚠️ ${ref.level === "Red" ? "红色" : "橙色"}警报：${TYPE_ZH[ref.type] || ref.type}`;
+    B.innerHTML = `${ref.name}<br>受影响国家：${ref.countriesZh}<br>` +
+      `<a href="${ref.url}" target="_blank" rel="noopener">GDACS 报告</a>`;
+  }
+  $("detail").style.display = "block";
+  draw();
+}
+$("detailClose").onclick = () => { $("detail").style.display = "none"; selected = null; draw(); };
+function flyTo(lat, lon) { centerLat = lat; centerLon = lon; draw(); }
+
+/* ---------- 卫星搜索 ---------- */
+$("satSearch").addEventListener("input", e => {
+  const q = e.target.value.trim().toLowerCase();
+  const box = $("searchResults"); box.innerHTML = "";
+  if (!q) return;
+  const alias = { "天宫": "css", "中国空间站": "css", "国际空间站": "iss", "空间站": "css" };
+  const key = alias[q] || q;
+  satellites.filter(s => s.name.toLowerCase().includes(key) || s.norad === q)
+    .slice(0, 12).forEach(s => {
+      const b = document.createElement("button");
+      b.textContent = `${s.name}（${s.norad}）`;
+      b.onclick = () => { if (s.lat != null) flyTo(s.lat, s.lon); showDetail("sat", s); box.innerHTML = ""; };
+      box.appendChild(b);
+    });
+});
+
+/* ---------- 数据加载（优先同站 /api 代理，失败直连公开接口） ---------- */
+async function fetchJSON(apiPath, directUrl) {
+  try {
+    const r = await fetch(apiPath);
+    if (r.ok) return await r.json();
+    throw new Error(r.status);
+  } catch (_) {
+    const r = await fetch(directUrl);
+    if (!r.ok) throw new Error(directUrl + " " + r.status);
+    return await r.json();
+  }
+}
+async function fetchText(apiPath, directUrl) {
+  try {
+    const r = await fetch(apiPath);
+    if (r.ok) return await r.text();
+    throw new Error(r.status);
+  } catch (_) {
+    const r = await fetch(directUrl);
+    if (!r.ok) throw new Error(directUrl + " " + r.status);
+    return await r.text();
+  }
+}
+async function loadLand() {
+  try {
+    const gj = await (await fetch(
+      "https://cdn.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json")).json();
+    for (const f of gj.features) {
+      const g = f.geometry; if (!g) continue;
+      const polys = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
+      for (const poly of polys) if (poly[0]) landPolys.push(poly[0]);
+    }
+  } catch (e) { console.warn("陆地轮廓加载失败，仅显示经纬网", e); }
+}
+function parseTLE(text, into) {
+  const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  for (let i = 0; i + 2 < lines.length + 1; i += 3) {
+    const [name, l1, l2] = [lines[i], lines[i + 1], lines[i + 2]];
+    if (!l1 || !l2 || l1[0] !== "1" || l2[0] !== "2") continue;
+    const norad = l1.slice(2, 7).trim();
+    if (into.has(norad)) continue;
+    try {
+      into.set(norad, { name: name.replace(/\s+/g, " "), norad,
+        satrec: satellite.twoline2satrec(l1, l2), lat: null, lon: null, alt: 0, vel: 0 });
+    } catch (_) {}
+  }
+}
+async function loadSatellites() {
+  if (typeof satellite === "undefined") throw new Error("satellite.js 未加载");
+  const map = new Map();
+  const groups = ["stations", "visual"];
+  for (const g of groups) {
+    const tle = await fetchText(`/api/satellites?group=${g}`,
+      `https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=tle`);
+    parseTLE(tle, map);
+  }
+  satellites = [...map.values()];
+  propagate();
+}
+function propagate() {
+  if (typeof satellite === "undefined") return;
+  const now = new Date(), gmst = satellite.gstime(now);
+  for (const s of satellites) {
+    try {
+      const pv = satellite.propagate(s.satrec, now);
+      if (!pv.position) { s.lat = null; continue; }
+      const geo = satellite.eciToGeodetic(pv.position, gmst);
+      s.lat = satellite.degreesLat(geo.latitude);
+      s.lon = satellite.degreesLong(geo.longitude);
+      s.alt = geo.height;
+      s.vel = Math.hypot(pv.velocity.x, pv.velocity.y, pv.velocity.z);
+    } catch (_) { s.lat = null; }
+  }
+}
+async function loadQuakes() {
+  const d = await fetchJSON("/api/earthquakes",
+    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson");
+  quakes = d.features.map(f => ({
+    mag: f.properties.mag, place: f.properties.place, time: f.properties.time,
+    url: f.properties.url, lon: f.geometry.coordinates[0],
+    lat: f.geometry.coordinates[1], depth: f.geometry.coordinates[2]
+  }));
+}
+async function loadEonet() {
+  const d = await fetchJSON("/api/eonet",
+    "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=200");
+  eonets = [];
+  for (const ev of d.events || []) {
+    const cat = (ev.categories || []).map(c => c.id).find(id => CAT_ZH[id]);
+    if (!cat) continue;
+    const geo = [...(ev.geometry || [])].reverse().find(g => g.type === "Point");
+    if (!geo) continue;
+    eonets.push({ title: ev.title, cat, link: ev.link, date: geo.date,
+      lon: geo.coordinates[0], lat: geo.coordinates[1] });
+  }
+}
+async function loadGdacs() {
+  const d = await fetchJSON("/api/gdacs",
+    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=EQ,TC,FL,VO,DR,WF&alertlevel=orange;red");
+  gdacs = (d.features || [])
+    .filter(f => String(f.properties.iscurrent) === "true")
+    .map(f => {
+      const p = f.properties;
+      const countries = (p.country || "").split(",").map(s => s.trim()).filter(Boolean);
+      const countriesZh = countries.map(c => NAME_ZH[c] || c).join("、") || "—";
+      return {
+        type: p.eventtype, level: p.alertlevel, name: p.name || p.eventname,
+        countriesZh, label: NAME_ZH[countries[0]] || countries[0] || (TYPE_ZH[p.eventtype] || ""),
+        url: p.url && p.url.report, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1]
+      };
+    });
+}
+async function loadAll() {
+  $("updated").textContent = "数据加载中…";
+  const jobs = [
+    ["卫星", loadSatellites], ["地震", loadQuakes],
+    ["野火/火山/风暴", loadEonet], ["危情国家", loadGdacs]
+  ];
+  const failed = [];
+  await Promise.all(jobs.map(async ([name, fn]) => {
+    try { await fn(); } catch (e) { console.warn(name, e); failed.push(name); }
+  }));
+  lastUpdate = Date.now();
+  $("updated").textContent = "更新于 " + fmtTime(lastUpdate) +
+    (failed.length ? `（${failed.join("、")} 加载失败）` : "");
+  $("counts").textContent =
+    `🛰️ 卫星 ${satellites.length} 颗（含中国空间站、国际空间站） · 🔴 近24小时4.5级以上地震 ${quakes.length} 次 · ` +
+    `🔥 野火/火山/风暴 ${eonets.length} 处 · ⚠️ GDACS 当前橙/红危情 ${gdacs.length} 条`;
+  draw();
+}
+$("refreshBtn").onclick = loadAll;
+
+addEventListener("resize", resize);
+resize();
+loadLand().then(draw);
+loadAll();
+setInterval(() => { propagate(); if (layerOn().sat) draw(); }, 2000);   // 卫星实时移动
+setInterval(loadAll, 15 * 60 * 1000);                                    // 每15分钟刷新数据
+</script>
+</body>
+</html>
