@@ -619,8 +619,10 @@ async function loadAll() {
     ["野火/火山/风暴", loadEonet], ["危情国家", loadGdacs]
   ];
   const failed = [];
+  const once = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
   await Promise.all(jobs.map(async ([name, fn]) => {
-    try { await fn(); } catch (e) { console.warn(name, e); failed.push(name); }
+    try { await once(fn(), 12000); }        // 单个数据源最多等 12 秒，避免卡在“数据加载中”
+    catch (e) { console.warn(name, e); failed.push(name); }
   }));
   lastUpdate = Date.now();
   $("updated").textContent = "更新于 " + fmtTime(lastUpdate) +
