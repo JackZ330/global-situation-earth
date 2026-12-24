@@ -24,8 +24,8 @@
   canvas#globe { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
   canvas#globe:active { cursor: grabbing; }
   .panel {
-    position: absolute; background: rgba(10, 18, 38, .88); border: 1px solid rgba(120,160,230,.35);
-    border-radius: 12px; padding: 10px 12px; backdrop-filter: blur(4px); z-index: 6;
+    position: absolute; background: rgba(10, 18, 38, .95); border: 1px solid rgba(120,160,230,.35);
+    border-radius: 12px; padding: 10px 12px; z-index: 6;
   }
   #layers { left: 10px; top: 10px; font-size: 15px; line-height: 2; }
   #layers label { display: flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
@@ -111,12 +111,32 @@
   拖动旋转，滚轮/双指缩放，点击标记看详情。
 </footer>
 
-<script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const canvas = $("globe"), ctx = canvas.getContext("2d");
 const D2R = Math.PI / 180;
+
+/* ---------- 卫星库按优先级加载：本地 vendor → 国内可达 CDN 镜像 ---------- */
+const SATELLITE_SRC = [
+  "vendor/satellite.min.js",
+  "https://gcore.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js",
+  "https://testingcf.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js",
+  "https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"
+];
+const loadScript = url => new Promise((ok, no) => {
+  const s = document.createElement("script");
+  s.src = url; s.onload = ok; s.onerror = no;
+  document.head.appendChild(s);
+});
+let satLib = null;
+async function ensureSatellite() {
+  if (typeof satellite !== "undefined") return true;
+  for (const u of SATELLITE_SRC) {
+    try { await loadScript(u); if (typeof satellite !== "undefined") return true; } catch (_) { }
+  }
+  return false;
+}
 
 /* ---------- 国家名标签（约 70 个，按重要性排序） ---------- */
 const COUNTRIES = [
@@ -191,20 +211,55 @@ function project(lat, lon, rScale = 1) {
 }
 
 /* ---------- 绘制 ---------- */
+let CW = 0, CH = 0, starLayer = null;
+let interacting = false, idleTimer = 0;
+let rafPending = false;
+function requestDraw() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => { rafPending = false; draw(); });
+}
+function beginInteract() {
+  interacting = true;
+  clearTimeout(idleTimer);
+}
+function endInteract() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { interacting = false; draw(); }, 160);  // 松手后补画国名
+}
 function resize() {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const dpr = Math.min(devicePixelRatio || 1, 1.5);   // 上限 1.5，避免高分屏像素量翻倍拖慢
   const r = canvas.getBoundingClientRect();
-  canvas.width = r.width * dpr; canvas.height = r.height * dpr;
+  CW = r.width; CH = r.height;
+  canvas.width = Math.round(CW * dpr); canvas.height = Math.round(CH * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  view.cx = r.width / 2; view.cy = r.height / 2;
-  view.R = Math.min(r.width, r.height) * 0.46 * zoom;
+  view.cx = CW / 2; view.cy = CH / 2;
+  view.R = Math.min(CW, CH) * 0.46 * zoom;
+  sphereGrad = null;
+  buildStars();
   draw();
 }
+function buildStars() {
+  // 星空预渲染成一张图，每帧只贴一次，不再逐点 fillRect
+  starLayer = document.createElement("canvas");
+  starLayer.width = Math.max(1, Math.round(CW));
+  starLayer.height = Math.max(1, Math.round(CH));
+  const c = starLayer.getContext("2d");
+  c.fillStyle = "rgba(255,255,255,.55)";
+  for (let i = 0; i < 90; i++) {
+    const x = (i * 137.5) % CW, y = (i * 89.3) % CH;
+    c.fillRect(x, y, i % 5 ? 1.2 : 2, i % 5 ? 1.2 : 2);
+  }
+}
+let sphereGrad = null;
 function drawSphere() {
-  const g = ctx.createRadialGradient(
-    view.cx - view.R * .35, view.cy - view.R * .35, view.R * .1,
-    view.cx, view.cy, view.R);
-  g.addColorStop(0, "#1d4e89"); g.addColorStop(.7, "#123a6b"); g.addColorStop(1, "#0a2547");
+  if (!sphereGrad) {
+    sphereGrad = ctx.createRadialGradient(
+      view.cx - view.R * .35, view.cy - view.R * .35, view.R * .1,
+      view.cx, view.cy, view.R);
+    sphereGrad.addColorStop(0, "#1d4e89"); sphereGrad.addColorStop(.7, "#123a6b"); sphereGrad.addColorStop(1, "#0a2547");
+  }
+  const g = sphereGrad;
   ctx.beginPath(); ctx.arc(view.cx, view.cy, view.R, 0, 7);
   ctx.fillStyle = g; ctx.fill();
   ctx.strokeStyle = "rgba(140,190,255,.55)"; ctx.lineWidth = 1.4; ctx.stroke();
@@ -225,16 +280,22 @@ function lineOf(fn, a, b) {
 function drawLand() {
   ctx.fillStyle = "#2e7d52"; ctx.strokeStyle = "rgba(190,255,210,.35)"; ctx.lineWidth = .7;
   for (const ring of landPolys) {
-    // 旋转到观察坐标后按 z>=0 裁剪多边形（细分长边）
+    // 先把顶点一次性转到观察坐标，只在贴近地平线的边做细分，减少每帧运算
+    const n = ring.length;
+    const rot = new Array(n);
+    for (let i = 0; i < n; i++) rot[i] = rotate(toXYZ(ring[i][1], ring[i][0]));
     let pts = [];
-    for (let i = 0; i < ring.length; i++) {
-      const a = ring[i], b = ring[(i + 1) % ring.length];
-      pts.push(rotate(toXYZ(a[1], a[0])));
-      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      const steps = Math.floor(d / 4);
-      for (let s = 1; s <= steps; s++)
-        pts.push(rotate(toXYZ(a[1] + (b[1] - a[1]) * s / (steps + 1),
-                              a[0] + (b[0] - a[0]) * s / (steps + 1))));
+    for (let i = 0; i < n; i++) {
+      const a = ring[i], b = ring[(i + 1) % n];
+      const pa = rot[i], pb = rot[(i + 1) % n];
+      pts.push(pa);
+      if (pa[2] <= 0.06 || pb[2] <= 0.06) {
+        const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const steps = Math.min(6, Math.floor(d / 4));
+        for (let s = 1; s <= steps; s++)
+          pts.push(rotate(toXYZ(a[1] + (b[1] - a[1]) * s / (steps + 1),
+                                a[0] + (b[0] - a[0]) * s / (steps + 1))));
+      }
     }
     let clipped = [];
     for (let i = 0; i < pts.length; i++) {
@@ -261,14 +322,8 @@ function marker(lat, lon, rScale, drawFn) {
 }
 let hitTargets = [];   // {sx,sy,kind,ref}
 function draw() {
-  const r = canvas.getBoundingClientRect();
-  ctx.clearRect(0, 0, r.width, r.height);
-  // 星空
-  ctx.fillStyle = "rgba(255,255,255,.55)";
-  for (let i = 0; i < 90; i++) {
-    const x = (i * 137.5) % r.width, y = (i * 89.3) % r.height;
-    ctx.fillRect(x, y, i % 5 ? 1.2 : 2, i % 5 ? 1.2 : 2);
-  }
+  ctx.clearRect(0, 0, CW, CH);
+  if (starLayer) ctx.drawImage(starLayer, 0, 0, CW, CH);   // 星空：贴预渲染图
   drawSphere(); drawLand();
   const on = layerOn(); hitTargets = [];
 
@@ -312,9 +367,9 @@ function draw() {
     });
     if (p) hitTargets.push({ sx: p.sx, sy: p.sy, kind: "gdacs", ref: g });
   }
-  if (on.names) {
-    ctx.font = "600 13.5px sans-serif"; ctx.fillStyle = "rgba(255,255,255,.92)";
-    ctx.shadowColor = "rgba(0,0,0,.8)"; ctx.shadowBlur = 3;
+  if (on.names && !interacting) {          // 拖动/缩放过程中先不画国名，松手再补上
+    ctx.font = "600 13.5px sans-serif"; ctx.fillStyle = "#fff";
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(4,10,24,.85)";
     const placed = [];
     for (const [name, lat, lon] of COUNTRIES) {
       const p = project(lat, lon);
@@ -323,9 +378,11 @@ function draw() {
       const box = [p.sx - w / 2, p.sy - h / 2, p.sx + w / 2, p.sy + h / 2];
       if (placed.some(b => box[0] < b[2] + 3 && box[2] > b[0] - 3 && box[1] < b[3] + 2 && box[3] > b[1] - 2)) continue;
       placed.push(box);
-      ctx.textAlign = "center"; ctx.fillText(name, p.sx, p.sy + 5); ctx.textAlign = "left";
+      ctx.textAlign = "center";
+      ctx.strokeText(name, p.sx, p.sy + 5);   // 描边代替 shadowBlur，省掉模糊开销
+      ctx.fillText(name, p.sx, p.sy + 5);
+      ctx.textAlign = "left";
     }
-    ctx.shadowBlur = 0;
   }
   if (selected && selected.ref.lat != null) {
     const rs = selected.kind === "sat" ? 1 + Math.min(selected.ref.alt / 6371, 1.2) * 0.30 : 1;
@@ -352,30 +409,32 @@ canvas.addEventListener("pointermove", e => {
   const k = 140 / view.R;
   centerLon = drag.lon - dx * k;
   centerLat = Math.max(-85, Math.min(85, drag.lat + dy * k));
-  draw();
+  beginInteract();
+  requestDraw();          // 用 rAF 合并高频鼠标事件，避免一帧画好几次
 });
 canvas.addEventListener("pointerup", e => {
   if (drag && e.pointerId === drag.id && moved < 6) pick(e);
   drag = null;
+  endInteract();
 });
 canvas.addEventListener("wheel", e => {
   e.preventDefault();
   zoom = Math.max(.55, Math.min(3.2, zoom * (e.deltaY < 0 ? 1.12 : .89)));
-  resize();
+  beginInteract(); resize(); endInteract();
 }, { passive: false });
 canvas.addEventListener("touchmove", e => {
   if (e.touches.length === 2) {
     e.preventDefault();
     const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX,
                          e.touches[0].clientY - e.touches[1].clientY);
-    if (pinch) { zoom = Math.max(.55, Math.min(3.2, zoom * d / pinch)); resize(); }
+    if (pinch) { zoom = Math.max(.55, Math.min(3.2, zoom * d / pinch)); beginInteract(); resize(); endInteract(); }
     pinch = d; drag = null;
   }
 }, { passive: false });
 canvas.addEventListener("touchend", () => pinch = null);
-$("zoomIn").onclick = () => { zoom = Math.min(3.2, zoom * 1.25); resize(); };
-$("zoomOut").onclick = () => { zoom = Math.max(.55, zoom / 1.25); resize(); };
-for (const id of ["lySat","lyQuake","lyEonet","lyGdacs","lyNames"]) $(id).onchange = draw;
+$("zoomIn").onclick = () => { zoom = Math.min(3.2, zoom * 1.25); beginInteract(); resize(); endInteract(); };
+$("zoomOut").onclick = () => { zoom = Math.max(.55, zoom / 1.25); beginInteract(); resize(); endInteract(); };
+for (const id of ["lySat","lyQuake","lyEonet","lyGdacs","lyNames"]) $(id).onchange = requestDraw;
 
 function pick(e) {
   const r = canvas.getBoundingClientRect();
@@ -412,10 +471,10 @@ function showDetail(kind, ref) {
       `<a href="${ref.url}" target="_blank" rel="noopener">GDACS 报告</a>`;
   }
   $("detail").style.display = "block";
-  draw();
+  requestDraw();
 }
-$("detailClose").onclick = () => { $("detail").style.display = "none"; selected = null; draw(); };
-function flyTo(lat, lon) { centerLat = lat; centerLon = lon; draw(); }
+$("detailClose").onclick = () => { $("detail").style.display = "none"; selected = null; requestDraw(); };
+function flyTo(lat, lon) { centerLat = lat; centerLon = lon; requestDraw(); }
 
 /* ---------- 卫星搜索 ---------- */
 $("satSearch").addEventListener("input", e => {
@@ -433,33 +492,31 @@ $("satSearch").addEventListener("input", e => {
     });
 });
 
-/* ---------- 数据加载（优先同站 /api 代理，失败直连公开接口） ---------- */
-async function fetchJSON(apiPath, directUrl) {
-  try {
-    const r = await fetch(apiPath);
-    if (r.ok) return await r.json();
-    throw new Error(r.status);
-  } catch (_) {
-    const r = await fetch(directUrl);
-    if (!r.ok) throw new Error(directUrl + " " + r.status);
-    return await r.json();
+/* ---------- 数据加载 ----------
+   顺序：同站接口（Vercel / Node / PHP）→ 直连公开接口
+   这样同一份 index.html 放在 Vercel、老师服务器（Node 或 PHP）、纯静态空间都能用。 */
+const apiList = n => [`/api/${n}`, `/api/${n}.php`];
+async function firstOk(paths, asText) {
+  for (const p of paths) {
+    try {
+      const r = await fetch(p);
+      if (!r.ok) continue;
+      const v = asText ? await r.text() : await r.json();
+      if (v) return v;
+    } catch (_) { /* 换下一个来源 */ }
   }
+  throw new Error("全部来源均失败：" + paths.join(" | "));
 }
-async function fetchText(apiPath, directUrl) {
-  try {
-    const r = await fetch(apiPath);
-    if (r.ok) return await r.text();
-    throw new Error(r.status);
-  } catch (_) {
-    const r = await fetch(directUrl);
-    if (!r.ok) throw new Error(directUrl + " " + r.status);
-    return await r.text();
-  }
-}
+const fetchJSON = paths => firstOk(paths, false);
+const fetchText = paths => firstOk(paths, true);
 async function loadLand() {
   try {
-    const gj = await (await fetch(
-      "https://cdn.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json")).json();
+    const gj = await fetchJSON([
+      "vendor/countries.geo.json",
+      "https://gcore.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json",
+      "https://testingcf.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json",
+      "https://cdn.jsdelivr.net/gh/johan/world.geo.json@master/countries.geo.json"
+    ]);
     for (const f of gj.features) {
       const g = f.geometry; if (!g) continue;
       const polys = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
@@ -481,12 +538,16 @@ function parseTLE(text, into) {
   }
 }
 async function loadSatellites() {
-  if (typeof satellite === "undefined") throw new Error("satellite.js 未加载");
+  const ok = await ensureSatellite();
+  if (!ok) throw new Error("卫星库加载失败");
   const map = new Map();
   const groups = ["stations", "visual"];
   for (const g of groups) {
-    const tle = await fetchText(`/api/satellites?group=${g}`,
-      `https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=tle`);
+    const tle = await fetchText([
+      `/api/satellites?group=${g}`,
+      `/api/satellites.php?group=${g}`,
+      `https://celestrak.org/NORAD/elements/gp.php?GROUP=${g}&FORMAT=tle`
+    ]);
     parseTLE(tle, map);
   }
   satellites = [...map.values()];
@@ -508,8 +569,10 @@ function propagate() {
   }
 }
 async function loadQuakes() {
-  const d = await fetchJSON("/api/earthquakes",
-    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson");
+  const d = await fetchJSON([
+    ...apiList("earthquakes"),
+    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson"
+  ]);
   quakes = d.features.map(f => ({
     mag: f.properties.mag, place: f.properties.place, time: f.properties.time,
     url: f.properties.url, lon: f.geometry.coordinates[0],
@@ -517,8 +580,10 @@ async function loadQuakes() {
   }));
 }
 async function loadEonet() {
-  const d = await fetchJSON("/api/eonet",
-    "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=200");
+  const d = await fetchJSON([
+    ...apiList("eonet"),
+    "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=200"
+  ]);
   eonets = [];
   for (const ev of d.events || []) {
     const cat = (ev.categories || []).map(c => c.id).find(id => CAT_ZH[id]);
@@ -530,8 +595,10 @@ async function loadEonet() {
   }
 }
 async function loadGdacs() {
-  const d = await fetchJSON("/api/gdacs",
-    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=EQ,TC,FL,VO,DR,WF&alertlevel=orange;red");
+  const d = await fetchJSON([
+    ...apiList("gdacs"),
+    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?eventlist=EQ,TC,FL,VO,DR,WF&alertlevel=orange;red"
+  ]);
   gdacs = (d.features || [])
     .filter(f => String(f.properties.iscurrent) === "true")
     .map(f => {
@@ -557,11 +624,11 @@ async function loadAll() {
   }));
   lastUpdate = Date.now();
   $("updated").textContent = "更新于 " + fmtTime(lastUpdate) +
-    (failed.length ? `（${failed.join("、")} 加载失败）` : "");
+    (failed.length ? `（${failed.join("、")} 暂未取到）` : "");
   $("counts").textContent =
     `🛰️ 卫星 ${satellites.length} 颗（含中国空间站、国际空间站） · 🔴 近24小时4.5级以上地震 ${quakes.length} 次 · ` +
     `🔥 野火/火山/风暴 ${eonets.length} 处 · ⚠️ GDACS 当前橙/红危情 ${gdacs.length} 条`;
-  draw();
+  requestDraw();
 }
 $("refreshBtn").onclick = loadAll;
 
@@ -569,7 +636,7 @@ addEventListener("resize", resize);
 resize();
 loadLand().then(draw);
 loadAll();
-setInterval(() => { propagate(); if (layerOn().sat) draw(); }, 2000);   // 卫星实时移动
+setInterval(() => { propagate(); if (layerOn().sat) requestDraw(); }, 2000);   // 卫星实时移动
 setInterval(loadAll, 15 * 60 * 1000);                                    // 每15分钟刷新数据
 </script>
 </body>
